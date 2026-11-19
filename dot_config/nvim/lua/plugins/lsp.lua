@@ -17,8 +17,13 @@ local function on_attach(_, bufnr)
   -- gr 系列使用 nvim 0.11+ 内置映射：grr=引用 grn=重命名 gra=Code Action
 
   -- 文档（nvim 原生，0.10+ 自带圆角边框 + markdown 渲染）
-  map("n", "K",     vim.lsp.buf.hover,           "悬浮文档（含函数签名）")
-  map("i", "<C-k>", vim.lsp.buf.signature_help,  "函数参数提示")
+  -- focusable = false：浮窗不可进入，焦点留在原窗口；继续移动光标或输入即自动关闭（见下方浮窗自动关闭）
+  map("n", "K", function()
+    vim.lsp.buf.hover({ focusable = false })
+  end, "悬浮文档（含函数签名）")
+  map("i", "<C-k>", function()
+    vim.lsp.buf.signature_help({ focusable = false })
+  end, "函数参数提示")
 
   -- 重构（nvim 原生）
   map("n", "<leader>rn", vim.lsp.buf.rename,      "重命名")
@@ -61,8 +66,39 @@ do
   vim.lsp.util.open_floating_preview = function(contents, syntax, opts, ...)
     opts = opts or {}
     opts.border = opts.border or "rounded"
-    return orig(contents, syntax, opts, ...)
+    local buf, win = orig(contents, syntax, opts, ...)
+    local origin = opts.signature_origin
+    if origin and (vim.api.nvim_get_current_buf() ~= origin.buf
+      or vim.api.nvim_get_current_win() ~= origin.win
+      or vim.api.nvim_win_get_cursor(origin.win)[1] ~= origin.line
+      or not vim.api.nvim_get_mode().mode:match("^i")) then
+      vim.schedule(function()
+        if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
+      end)
+    end
+    return buf, win
   end
+end
+
+-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+--  LSP 浮窗（hover / 签名帮助）自动关闭
+--  继续移动光标（n/i 模式）或输入字符即关闭，避免遮挡代码
+-- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+do
+  local function close_lsp_float(args)
+    local win = vim.b[args.buf].lsp_floating_preview
+    if win and vim.api.nvim_win_is_valid(win) then
+      vim.schedule(function()
+        if vim.api.nvim_win_is_valid(win) then
+          vim.api.nvim_win_close(win, true)
+        end
+      end)
+    end
+  end
+
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "InsertCharPre" }, {
+    callback = close_lsp_float,
+  })
 end
 
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -84,19 +120,25 @@ vim.api.nvim_create_autocmd("InsertCharPre", {
     end
 
     if char ~= "(" and char ~= "," then return end
+    local origin = { buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win(), line = vim.api.nvim_win_get_cursor(0)[1] }
     vim.schedule(function()
+      if vim.api.nvim_get_current_buf() ~= origin.buf or vim.api.nvim_get_current_win() ~= origin.win
+        or vim.api.nvim_win_get_cursor(origin.win)[1] ~= origin.line
+        or not vim.api.nvim_get_mode().mode:match("^i") then return end
       -- 没有支持 signatureHelp 的 client 时直接跳过，避免每次输入都发无谓请求
       if vim.tbl_isempty(vim.lsp.get_clients({ bufnr = 0, method = "textDocument/signatureHelp" })) then
         return
       end
       vim.lsp.buf.signature_help({
         silent = true,
+        signature_origin = origin,
         -- 浮窗已存在时，默认会"进入"该浮窗并 stopinsert（即按两次 K 进 hover 的行为）。
         -- 自动触发必须关掉，否则打逗号会被拽进浮窗。
         focusable = false,
         -- 默认还会在 CursorMovedI / InsertCharPre 时关闭；去掉这两个，
         -- 否则浮窗刚弹出就被下一个键入的字符关掉。改为离开 insert 或光标跳动时关闭。
-        close_events = { "InsertLeave", "CursorMoved" },
+        -- 光标移动/输入即关闭由上方 LSP 浮窗自动关闭负责；这里只保留离开 insert 时关闭
+        close_events = { "InsertLeave" },
       })
     end)
   end,
