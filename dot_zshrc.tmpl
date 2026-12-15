@@ -254,3 +254,4 @@ if [ -d "$STARCODE_BIN_DIR" ]; then
   esac
 fi
 # <<< StarCode CLI <<<
+alias ysptoken="curl -s http://localhost:6080/token|jq -r '.token'|pbcopy ; pbpaste"
